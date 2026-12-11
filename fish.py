@@ -23,7 +23,7 @@ url_fish_large_island = "https://farmrpg.com/worker.php?go=fishcaught&id=10&r=27
 # NEW one
 url_fish_new = "https://farmrpg.com/worker.php?go=fishcaught&id=2&r=184701&bamt=1&p=481&q=500"
 
-url_buy = "https://farmrpg.com/worker.php?go=buyitem&id=18&qty=200"
+url_buy = "https://farmrpg.com/worker.php?go=buyitem&id=18&qty=160"
 url_sell = "https://farmrpg.com/worker.php?go=sellalluserfish"
 # url_sell = "https://farmrpg.com/worker.php?go=sellalluseritems"
 
@@ -55,7 +55,7 @@ async def fish_cycle(
         # post(session, url_fish_crystal_river, headers),
         # post(session, url_fish_emerald, headers),
         post(session, url_fish_vast, headers)
-        for _ in range(10)
+        for _ in range(8)
     ]
 
     results = await asyncio.gather(*tasks, return_exceptions=True)

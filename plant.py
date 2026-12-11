@@ -1,4 +1,4 @@
-"""Async exploring loop for Farm RPG."""
+"""Async crop planting and harvesting loop for Farm RPG."""
 
 import asyncio
 from datetime import datetime, timezone
@@ -6,34 +6,32 @@ from typing import Any
 
 import aiohttp
 
-# small cave
-# url = "https://farmrpg.com/worker.php?go=explore&id=1"
+##Eggplant Id: 14, 180 sec
+##Hops Id: 47, 480 sec, Rune 16
+# Radish ID: 32, 360sec
+# Cucumber ID: 30, 144 seconds
+# Leeks ID: 51, 1440 seconds, Rune 10
+# Corn Id: 65 , 2305, rune 11
+# Peas Id: 28, 72
 
-# small spring
-# url = "https://farmrpg.com/worker.php?go=explore&id=2"
+buy_url = "https://farmrpg.com/worker.php?go=buyitem&id=65&qty=28"
+plant_url = "https://farmrpg.com/worker.php?id=1228968&go=plantall"
+harvest_url = "https://farmrpg.com/worker.php?id=1228968&go=harvestall"
+sell_url = "https://farmrpg.com/worker.php?go=sellitem&id=65&qty=280"
+# sell_url = "https://farmrpg.com/worker.php?go=sellallusercrops"
 
-# highland hills
-# url = "https://farmrpg.com/worker.php?go=explore&id=3"
+WAIT_TIME = 2305
 
-# Cane Pole
-# url = "https://farmrpg.com/worker.php?go=explore&id=4"
 
-# Misty forest
-# url = "https://farmrpg.com/worker.php?go=explore&id=5"
-
-# Forest
-# url = "https://farmrpg.com/worker.php?go=explore&id=7"
-
-# Black Rock Canyon
-url = "https://farmrpg.com/worker.php?go=explore&id=6"
-
-# Mount banon
-# url = "https://farmrpg.com/worker.php?go=explore&id=8"
-
-# Ember lagoon
-# url = "https://farmrpg.com/worker.php?go=explore&id=9"
-
-# url1 = "https://farmrpg.com/worker.php?go=craftitem&id=112&qty=1"
+async def _get(
+    session: aiohttp.ClientSession,
+    url: str,
+    headers: dict[str, str],
+) -> int:
+    """Send a GET request and return HTTP status code."""
+    async with session.get(url, headers=headers) as response:
+        await response.read()
+        return response.status
 
 
 async def run_plant_loop(
@@ -41,22 +39,37 @@ async def run_plant_loop(
     headers: dict[str, str],
     stats: dict[str, Any] | None = None,
 ) -> None:
-    """Continuously run explore requests until cancelled."""
+    """Continuously buy, plant, wait, harvest, and periodically sell crops."""
+    count = 0
     while True:
         try:
-            async with session.get(url, headers=headers) as response:
-                text = await response.text()
-                print(f"[PLANT] Status: {response.status}")
-                print(text[:200])
+            count += 1
+            # Step 1: Buy item
+            status_buy = await _get(session, buy_url, headers)
+            print("Buy:", status_buy)
 
-                if stats is not None:
-                    stats["cycles"] = stats.get("cycles", 0) + 1
-                    stats["last_status"] = response.status
-                    stats["last_run_at"] = datetime.now(timezone.utc).isoformat()
-                    stats["last_error"] = None
+            # Step 2: Plant all
+            status_plant = await _get(session, plant_url, headers)
+            print("Plant:", status_plant)
 
-            # delay to avoid spamming server
-            await asyncio.sleep(0.9)
+            # Wait
+            print(f"Waiting {WAIT_TIME} seconds...")
+            await asyncio.sleep(WAIT_TIME)
+
+            # Step 3: Harvest all
+            status_harvest = await _get(session, harvest_url, headers)
+            print("Harvest:", status_harvest, "count:", count)
+
+            if stats is not None:
+                stats["cycles"] = stats.get("cycles", 0) + 1
+                stats["last_status"] = status_harvest
+                stats["last_run_at"] = datetime.now(timezone.utc).isoformat()
+                stats["last_error"] = None
+
+            if count == 12:
+                status_sell = await _get(session, sell_url, headers)
+                print("Sold:", status_sell)
+                count = 0
 
         except asyncio.CancelledError:
             raise
@@ -64,7 +77,7 @@ async def run_plant_loop(
             print("[PLANT] Error:", exc)
             if stats is not None:
                 stats["last_error"] = str(exc)
-            await asyncio.sleep(10)
+            await asyncio.sleep(10)  # small delay before retry
 
 
 if __name__ == "__main__":
