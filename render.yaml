@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: farmrpg-scripts
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python -u main.py
+    healthCheckPath: /healthz
+    envVars:
+      - key: FARMRPG_COOKIE
+        sync: false
+      - key: ENABLE_FISH
+        value: "true"
+      - key: ENABLE_PLANT
+        value: "true"
+      - key: PYTHONUNBUFFERED
+        value: "1"
