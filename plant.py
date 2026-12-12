@@ -15,10 +15,10 @@ import aiohttp
 # Corn Id: 65 , 2305, rune 11
 # Peas Id: 28, 72
 
-buy_url = "https://farmrpg.com/worker.php?go=buyitem&id=11&qty=24"
+buy_url = "https://farmrpg.com/worker.php?go=buyitem&id=12&qty=24"
 plant_url = "https://farmrpg.com/worker.php?id=1229750&go=plantall"
 harvest_url = "https://farmrpg.com/worker.php?id=1229750&go=harvestall"
-sell_url = "https://farmrpg.com/worker.php?go=sellitem&id=11&qty=240"
+sell_url = "https://farmrpg.com/worker.php?go=sellitem&id=12&qty=240"
 # sell_url = "https://farmrpg.com/worker.php?go=sellallusercrops"
 
 WAIT_TIME = 24
