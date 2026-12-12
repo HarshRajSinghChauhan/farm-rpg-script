@@ -15,13 +15,13 @@ import aiohttp
 # Corn Id: 65 , 2305, rune 11
 # Peas Id: 28, 72
 
-buy_url = "https://farmrpg.com/worker.php?go=buyitem&id=12&qty=24"
+buy_url = "https://farmrpg.com/worker.php?go=buyitem&id=65&qty=28"
 plant_url = "https://farmrpg.com/worker.php?id=1229750&go=plantall"
 harvest_url = "https://farmrpg.com/worker.php?id=1229750&go=harvestall"
-sell_url = "https://farmrpg.com/worker.php?go=sellitem&id=12&qty=240"
+sell_url = "https://farmrpg.com/worker.php?go=sellitem&id=11&qty=364"
 # sell_url = "https://farmrpg.com/worker.php?go=sellallusercrops"
 
-WAIT_TIME = 24
+WAIT_TIME = 2305
 
 
 async def _get(
@@ -67,7 +67,7 @@ async def run_plant_loop(
                 stats["last_run_at"] = datetime.now(timezone.utc).isoformat()
                 stats["last_error"] = None
 
-            if count == 10:
+            if count == 13:
                 status_sell = await _get(session, sell_url, headers)
                 print("Sold:", status_sell)
                 count = 0
