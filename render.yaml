@@ -9,9 +9,19 @@ services:
     envVars:
       - key: FARMRPG_COOKIE
         sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: DASHBOARD_SECRET
+        sync: false
+      - key: CORS_ORIGINS
+        value: "*"
       - key: ENABLE_FISH
         value: "true"
       - key: ENABLE_PLANT
+        value: "true"
+      - key: ENABLE_EXPLORE
+        value: "true"
+      - key: ENABLE_CRAFT
         value: "true"
       - key: PYTHONUNBUFFERED
         value: "1"
