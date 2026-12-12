@@ -8,13 +8,13 @@ from typing import Any
 import aiohttp
 
 url_fish_farm_pond = "https://farmrpg.com/worker.php?go=fishcaught&id=2&r=369661&bamt=1&p=195&q=477"
-url_fish_small_pond = "https://farmrpg.com/worker.php?go=fishcaught&id=1&r=430812&bamt=1&p=152&q=470"
+url_fish_small_pond = "https://farmrpg.com/worker.php?go=fishcaught&id=1&r=314615&bamt=1&p=727&q=574"
 url_fish_forest_pond = "https://farmrpg.com/worker.php?go=fishcaught&id=3&r=284642&bamt=1&p=253&q=475"
 url_fish_lake_tempest = "https://farmrpg.com/worker.php?go=fishcaught&id=4&r=307859&bamt=1&p=282&q=487"
-url_fish_small_island = "https://farmrpg.com/worker.php?go=fishcaught&id=5&r=498084&bamt=1&p=256&q=472"
+url_fish_small_island = "https://farmrpg.com/worker.php?go=fishcaught&id=5&r=479033&bamt=1&p=532&q=571" #replaced
 url_fish_crystal_river = "https://farmrpg.com/worker.php?go=fishcaught&id=6&r=344295&bamt=1&p=47&q=468"
-url_fish_emerald = "https://farmrpg.com/worker.php?go=fishcaught&id=7&r=326154&bamt=1&p=326&q=558"
-url_fish_vast = "https://farmrpg.com/worker.php?go=fishcaught&id=8&r=301037&bamt=1&p=547&q=543"
+url_fish_emerald = "https://farmrpg.com/worker.php?go=fishcaught&id=7&r=395927&bamt=1&p=534&q=588"
+url_fish_vast = "https://farmrpg.com/worker.php?go=fishcaught&id=8&r=150207&bamt=1&p=534&q=588"
 # url_fish_lake = "https://farmrpg.com/worker.php?go=fishcaught&id=6&r=444260&bamt=1&p=496&q=578"
 
 # url_fish_lake_minerva = "https://farmrpg.com/worker.php?go=fishcaught&id=9&r=167538&bamt=1&p=268&q=521"
@@ -23,7 +23,7 @@ url_fish_large_island = "https://farmrpg.com/worker.php?go=fishcaught&id=10&r=27
 # NEW one
 url_fish_new = "https://farmrpg.com/worker.php?go=fishcaught&id=2&r=184701&bamt=1&p=481&q=500"
 
-url_buy = "https://farmrpg.com/worker.php?go=buyitem&id=18&qty=160"
+url_buy = "https://farmrpg.com/worker.php?go=buyitem&id=18&qty=80"
 url_sell = "https://farmrpg.com/worker.php?go=sellalluserfish"
 # url_sell = "https://farmrpg.com/worker.php?go=sellalluseritems"
 
@@ -55,7 +55,7 @@ async def fish_cycle(
         # post(session, url_fish_crystal_river, headers),
         # post(session, url_fish_emerald, headers),
         post(session, url_fish_vast, headers)
-        for _ in range(8)
+        for _ in range(4)
     ]
 
     results = await asyncio.gather(*tasks, return_exceptions=True)

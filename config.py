@@ -6,7 +6,7 @@ import os
 DEFAULT_USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) "
-    "Chrome/152.0.7977.167 Safari/537.36 Antigravity/2.38.0"
+    "Chrome/158.0.0.0 Safari/537.36"
 )
 
 
@@ -33,9 +33,16 @@ def build_headers() -> dict[str, str]:
     """Build standard Farm RPG AJAX request headers."""
     return {
         "Cookie": get_cookie(),
-        "x-requested-with": "XMLHttpRequest",
-        "origin": "https://farmrpg.com",
-        "referer": "https://farmrpg.com/index.php",
         "accept": "*/*",
+        "accept-language": "en-US,en;q=0.9",
+        "origin": "https://farmrpg.com",
+        "priority": "u=1, i",
+        "referer": "https://farmrpg.com/index.php",
+        "sec-ch-ua": '"Chromium";v="158", "Not.A/Brand";v="24", "Google Chrome";v="158"',
+        "sec-ch-ua-mobile": "?0",
+        "sec-ch-ua-platform": '"Windows"',
+        "sec-fetch-dest": "empty",
+        "sec-fetch-mode": "cors",
+        "sec-fetch-site": "same-origin",
         "User-Agent": os.environ.get("FARMRPG_USER_AGENT", DEFAULT_USER_AGENT),
     }

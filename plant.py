@@ -6,6 +6,7 @@ from typing import Any
 
 import aiohttp
 
+#Pepper 12, 60
 ##Eggplant Id: 14, 180 sec
 ##Hops Id: 47, 480 sec, Rune 16
 # Radish ID: 32, 360sec
@@ -14,13 +15,13 @@ import aiohttp
 # Corn Id: 65 , 2305, rune 11
 # Peas Id: 28, 72
 
-buy_url = "https://farmrpg.com/worker.php?go=buyitem&id=65&qty=28"
-plant_url = "https://farmrpg.com/worker.php?id=1228968&go=plantall"
-harvest_url = "https://farmrpg.com/worker.php?id=1228968&go=harvestall"
-sell_url = "https://farmrpg.com/worker.php?go=sellitem&id=65&qty=280"
+buy_url = "https://farmrpg.com/worker.php?go=buyitem&id=11&qty=24"
+plant_url = "https://farmrpg.com/worker.php?id=1229750&go=plantall"
+harvest_url = "https://farmrpg.com/worker.php?id=1229750&go=harvestall"
+sell_url = "https://farmrpg.com/worker.php?go=sellitem&id=11&qty=240"
 # sell_url = "https://farmrpg.com/worker.php?go=sellallusercrops"
 
-WAIT_TIME = 2305
+WAIT_TIME = 24
 
 
 async def _get(
@@ -66,7 +67,7 @@ async def run_plant_loop(
                 stats["last_run_at"] = datetime.now(timezone.utc).isoformat()
                 stats["last_error"] = None
 
-            if count == 12:
+            if count == 10:
                 status_sell = await _get(session, sell_url, headers)
                 print("Sold:", status_sell)
                 count = 0
