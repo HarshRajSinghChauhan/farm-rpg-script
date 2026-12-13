@@ -19,8 +19,17 @@ CREATE TABLE IF NOT EXISTS app_settings (
     id SMALLINT PRIMARY KEY DEFAULT 1,
     farmrpg_cookie TEXT NOT NULL DEFAULT '',
     user_agent TEXT NOT NULL DEFAULT '',
+    maintenance_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    maintenance_start TEXT NOT NULL DEFAULT '23:58',
+    maintenance_end TEXT NOT NULL DEFAULT '00:12',
+    maintenance_tz TEXT NOT NULL DEFAULT 'America/Chicago',
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS maintenance_enabled BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS maintenance_start TEXT NOT NULL DEFAULT '23:58';
+ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS maintenance_end TEXT NOT NULL DEFAULT '00:12';
+ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS maintenance_tz TEXT NOT NULL DEFAULT 'America/Chicago';
 
 CREATE TABLE IF NOT EXISTS plant_config (
     id SMALLINT PRIMARY KEY DEFAULT 1,
@@ -31,17 +40,28 @@ CREATE TABLE IF NOT EXISTS plant_config (
     buy_item_id INTEGER NOT NULL DEFAULT 65,
     buy_qty INTEGER NOT NULL DEFAULT 28,
     wait_seconds INTEGER NOT NULL DEFAULT 2305,
+    auto_action TEXT NOT NULL DEFAULT 'sell',
     sell_mode TEXT NOT NULL DEFAULT 'item',
     sell_item_id INTEGER NOT NULL DEFAULT 11,
     sell_qty INTEGER NOT NULL DEFAULT 364,
     sell_every_cycles INTEGER NOT NULL DEFAULT 13,
+    sacrifice_item TEXT NOT NULL DEFAULT '',
+    sacrifice_qty INTEGER NULL,
+    sacrifice_special INTEGER NOT NULL DEFAULT 0,
     base_url TEXT NOT NULL DEFAULT 'https://farmrpg.com/worker.php',
     buy_url_template TEXT NOT NULL DEFAULT '',
     plant_url_template TEXT NOT NULL DEFAULT '',
     harvest_url_template TEXT NOT NULL DEFAULT '',
     sell_url_template TEXT NOT NULL DEFAULT '',
+    sacrifice_url_template TEXT NOT NULL DEFAULT '',
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE plant_config ADD COLUMN IF NOT EXISTS auto_action TEXT NOT NULL DEFAULT 'sell';
+ALTER TABLE plant_config ADD COLUMN IF NOT EXISTS sacrifice_item TEXT NOT NULL DEFAULT '';
+ALTER TABLE plant_config ADD COLUMN IF NOT EXISTS sacrifice_qty INTEGER NULL;
+ALTER TABLE plant_config ADD COLUMN IF NOT EXISTS sacrifice_special INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE plant_config ADD COLUMN IF NOT EXISTS sacrifice_url_template TEXT NOT NULL DEFAULT '';
 
 CREATE TABLE IF NOT EXISTS plant_state (
     id SMALLINT PRIMARY KEY DEFAULT 1,
@@ -236,6 +256,10 @@ class Database:
             SELECT
                 s.farmrpg_cookie AS s_farmrpg_cookie,
                 s.user_agent AS s_user_agent,
+                s.maintenance_enabled AS s_maintenance_enabled,
+                s.maintenance_start AS s_maintenance_start,
+                s.maintenance_end AS s_maintenance_end,
+                s.maintenance_tz AS s_maintenance_tz,
                 s.updated_at AS s_updated_at,
                 c.enabled AS c_enabled,
                 c.crop_key AS c_crop_key,
@@ -244,15 +268,20 @@ class Database:
                 c.buy_item_id AS c_buy_item_id,
                 c.buy_qty AS c_buy_qty,
                 c.wait_seconds AS c_wait_seconds,
+                c.auto_action AS c_auto_action,
                 c.sell_mode AS c_sell_mode,
                 c.sell_item_id AS c_sell_item_id,
                 c.sell_qty AS c_sell_qty,
                 c.sell_every_cycles AS c_sell_every_cycles,
+                c.sacrifice_item AS c_sacrifice_item,
+                c.sacrifice_qty AS c_sacrifice_qty,
+                c.sacrifice_special AS c_sacrifice_special,
                 c.base_url AS c_base_url,
                 c.buy_url_template AS c_buy_url_template,
                 c.plant_url_template AS c_plant_url_template,
                 c.harvest_url_template AS c_harvest_url_template,
                 c.sell_url_template AS c_sell_url_template,
+                c.sacrifice_url_template AS c_sacrifice_url_template,
                 c.updated_at AS c_updated_at,
                 st.phase AS st_phase,
                 st.cycle_count AS st_cycle_count,
@@ -385,6 +414,14 @@ class Database:
             "settings": {
                 "farmrpg_cookie": row["s_farmrpg_cookie"],
                 "user_agent": row["s_user_agent"],
+                "maintenance_enabled": (
+                    row["s_maintenance_enabled"]
+                    if row["s_maintenance_enabled"] is not None
+                    else True
+                ),
+                "maintenance_start": row["s_maintenance_start"] or "23:58",
+                "maintenance_end": row["s_maintenance_end"] or "00:12",
+                "maintenance_tz": row["s_maintenance_tz"] or "America/Chicago",
                 "updated_at": _iso(row["s_updated_at"]),
             },
             "plant_config": {
@@ -395,15 +432,28 @@ class Database:
                 "buy_item_id": row["c_buy_item_id"],
                 "buy_qty": row["c_buy_qty"],
                 "wait_seconds": row["c_wait_seconds"],
+                "auto_action": row["c_auto_action"] or "sell",
                 "sell_mode": row["c_sell_mode"],
                 "sell_item_id": row["c_sell_item_id"],
                 "sell_qty": row["c_sell_qty"],
                 "sell_every_cycles": row["c_sell_every_cycles"],
+                "sacrifice_item": row["c_sacrifice_item"] or "",
+                "sacrifice_qty": (
+                    row["c_sacrifice_qty"]
+                    if row["c_sacrifice_qty"] is not None
+                    else row["c_sell_qty"]
+                ),
+                "sacrifice_special": (
+                    row["c_sacrifice_special"]
+                    if row["c_sacrifice_special"] is not None
+                    else 0
+                ),
                 "base_url": row["c_base_url"],
                 "buy_url_template": row["c_buy_url_template"],
                 "plant_url_template": row["c_plant_url_template"],
                 "harvest_url_template": row["c_harvest_url_template"],
                 "sell_url_template": row["c_sell_url_template"],
+                "sacrifice_url_template": row["c_sacrifice_url_template"] or "",
                 "updated_at": _iso(row["c_updated_at"]),
             },
             "plant_state": {
@@ -510,19 +560,39 @@ class Database:
             "crop_catalog": _decode_json_list(row["crop_catalog"]),
         }
 
-    async def save_app_settings(self, cookie: str, user_agent: str) -> str:
-        """Persist cookie / user-agent overrides in app_settings."""
+    async def save_app_settings(
+        self,
+        cookie: str,
+        user_agent: str,
+        maintenance_enabled: bool = True,
+        maintenance_start: str = "23:58",
+        maintenance_end: str = "00:12",
+        maintenance_tz: str = "America/Chicago",
+    ) -> str:
+        """Persist cookie, user-agent, and maintenance schedule settings in app_settings."""
         pool = self._require_pool()
         query = """
             UPDATE app_settings
             SET farmrpg_cookie = $1,
                 user_agent = $2,
+                maintenance_enabled = $3,
+                maintenance_start = $4,
+                maintenance_end = $5,
+                maintenance_tz = $6,
                 updated_at = NOW()
             WHERE id = 1
             RETURNING updated_at
         """
         async with pool.acquire() as conn:
-            updated_at = await conn.fetchval(query, cookie, user_agent)
+            updated_at = await conn.fetchval(
+                query,
+                cookie,
+                user_agent,
+                bool(maintenance_enabled),
+                str(maintenance_start),
+                str(maintenance_end),
+                str(maintenance_tz),
+            )
         self.stats["writes"] += 1
         return _iso(updated_at) or ""
 
@@ -538,15 +608,20 @@ class Database:
                 buy_item_id = $5,
                 buy_qty = $6,
                 wait_seconds = $7,
-                sell_mode = $8,
-                sell_item_id = $9,
-                sell_qty = $10,
-                sell_every_cycles = $11,
-                base_url = $12,
-                buy_url_template = $13,
-                plant_url_template = $14,
-                harvest_url_template = $15,
-                sell_url_template = $16,
+                auto_action = $8,
+                sell_mode = $9,
+                sell_item_id = $10,
+                sell_qty = $11,
+                sell_every_cycles = $12,
+                sacrifice_item = $13,
+                sacrifice_qty = $14,
+                sacrifice_special = $15,
+                base_url = $16,
+                buy_url_template = $17,
+                plant_url_template = $18,
+                harvest_url_template = $19,
+                sell_url_template = $20,
+                sacrifice_url_template = $21,
                 updated_at = NOW()
             WHERE id = 1
             RETURNING updated_at
@@ -561,15 +636,20 @@ class Database:
                 int(cfg["buy_item_id"]),
                 int(cfg["buy_qty"]),
                 int(cfg["wait_seconds"]),
+                str(cfg.get("auto_action") or "sell"),
                 str(cfg["sell_mode"]),
                 int(cfg["sell_item_id"]),
                 int(cfg["sell_qty"]),
                 int(cfg["sell_every_cycles"]),
+                str(cfg.get("sacrifice_item") or ""),
+                int(cfg["sacrifice_qty"]) if cfg.get("sacrifice_qty") is not None else int(cfg["sell_qty"]),
+                int(cfg.get("sacrifice_special", 0)),
                 str(cfg["base_url"]),
                 str(cfg["buy_url_template"]),
                 str(cfg["plant_url_template"]),
                 str(cfg["harvest_url_template"]),
                 str(cfg["sell_url_template"]),
+                str(cfg.get("sacrifice_url_template") or ""),
             )
         self.stats["writes"] += 1
         return _iso(updated_at) or ""

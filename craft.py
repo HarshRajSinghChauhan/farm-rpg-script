@@ -17,6 +17,7 @@ from events import EventBus, format_url_template, utc_now
 
 if TYPE_CHECKING:
     from explore import ExploreController
+    from maintenance import MaintenanceManager
 
 
 DEFAULT_CRAFT_QUEUE: list[dict[str, Any]] = [
@@ -320,11 +321,13 @@ class CraftController:
         bootstrap: dict[str, dict[str, Any]],
         worker_enabled_env: bool = True,
         explore_ctrl: ExploreController | None = None,
+        maintenance: MaintenanceManager | None = None,
     ) -> None:
         self.db = db
         self.events = event_bus
         self.settings = shared_settings
         self.explore_ctrl = explore_ctrl
+        self.maintenance = maintenance
         self.config: dict[str, Any] = dict(bootstrap["craft_config"])
         self.config["recipes"] = normalize_recipes(self.config.get("recipes"))
         self.state: dict[str, Any] = dict(bootstrap["craft_state"])
@@ -685,10 +688,14 @@ class CraftController:
         crafted_any = False
         try:
             for recipe in enabled_recipes:
+                if self.maintenance is not None and self.maintenance.is_paused:
+                    break
                 if check_inv:
                     total_target, max_sub_batch = compute_craft_plan(recipe, owned, cap)
                     remaining = total_target
                     while remaining > 0:
+                        if self.maintenance is not None and self.maintenance.is_paused:
+                            break
                         batch_qty = min(remaining, max_sub_batch)
                         # Auto-buy any missing buyable ingredients for this sub-batch
                         buy_failed = False
@@ -795,9 +802,21 @@ class CraftController:
                     await self._wake_event.wait()
                     continue
 
+                if self.maintenance is not None and self.maintenance.is_paused:
+                    if self.state.get("phase") != "maintenance":
+                        self.state["phase"] = "maintenance"
+                        await self._persist_state()
+                        self._broadcast_state()
+                    await self.maintenance.wait_if_paused()
+                    continue
+
                 async with self._action_lock:
+                    if self.maintenance is not None and self.maintenance.is_paused:
+                        continue
                     await self._run_craft_cycle(session)
-                    if self.config.get("enabled", True):
+                    if self.maintenance is not None and self.maintenance.is_paused:
+                        self.state["phase"] = "maintenance"
+                    elif self.config.get("enabled", True):
                         self.state["phase"] = "waiting"
                     self._broadcast_state()
 

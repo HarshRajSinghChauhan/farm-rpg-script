@@ -5,13 +5,16 @@ from __future__ import annotations
 import asyncio
 from collections import deque
 import random
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import aiohttp
 
 from config import build_headers
 from db import Database
 from events import EventBus, format_url_template, utc_now
+
+if TYPE_CHECKING:
+    from maintenance import MaintenanceManager
 
 
 EXPLORE_LOCATIONS: list[dict[str, Any]] = [
@@ -146,10 +149,12 @@ class ExploreController:
         shared_settings: dict[str, Any],
         bootstrap: dict[str, dict[str, Any]],
         worker_enabled_env: bool = True,
+        maintenance: MaintenanceManager | None = None,
     ) -> None:
         self.db = db
         self.events = event_bus
         self.settings = shared_settings
+        self.maintenance = maintenance
         self.config: dict[str, Any] = dict(bootstrap["explore_config"])
         self.config["explore_plan"] = normalize_explore_plan(
             self.config.get("explore_plan"), self.config
@@ -190,7 +195,9 @@ class ExploreController:
         self._hold_count = max(0, self._hold_count - 1)
         if self._hold_count == 0:
             self._allow_event.set()
-            if self.config.get("enabled", False):
+            if self.maintenance is not None and self.maintenance.is_paused and self.config.get("enabled", False):
+                self.state["phase"] = "maintenance"
+            elif self.config.get("enabled", False):
                 self.state["phase"] = "exploring"
             elif self.state.get("phase") == "held":
                 self.state["phase"] = "paused"
@@ -488,12 +495,22 @@ class ExploreController:
                     await self._wake_event.wait()
                     continue
 
+                if self.maintenance is not None and self.maintenance.is_paused:
+                    if self.state.get("phase") != "maintenance":
+                        self.state["phase"] = "maintenance"
+                        await self._persist_state()
+                        self._broadcast_state()
+                    await self.maintenance.wait_if_paused()
+                    continue
+
                 if not self._allow_event.is_set():
                     await self._allow_event.wait()
                     continue
 
                 async with self._action_lock:
-                    if not self._allow_event.is_set():
+                    if not self._allow_event.is_set() or (
+                        self.maintenance is not None and self.maintenance.is_paused
+                    ):
                         continue
                     self.state["phase"] = "exploring"
                     await self._run_explore_batch(session)

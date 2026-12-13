@@ -17,6 +17,7 @@ from db import Database
 from events import EventBus
 from explore import ExploreController
 from fish import FishController
+from maintenance import MaintenanceManager
 from plant import DEFAULT_CROP_CATALOG, PlantController
 
 
@@ -79,12 +80,16 @@ async def start_workers(app: web.Application) -> None:
     shared_settings = dict(bootstrap["settings"])
     app["shared_settings"] = shared_settings
 
+    maintenance = MaintenanceManager(shared_settings=shared_settings, event_bus=event_bus)
+    app["maintenance_manager"] = maintenance
+
     plant_ctrl = PlantController(
         db=db,
         event_bus=event_bus,
         shared_settings=shared_settings,
         bootstrap=bootstrap,
         worker_enabled_env=state["plant"]["enabled"],
+        maintenance=maintenance,
     )
     fish_ctrl = FishController(
         db=db,
@@ -92,6 +97,7 @@ async def start_workers(app: web.Application) -> None:
         shared_settings=shared_settings,
         bootstrap=bootstrap,
         worker_enabled_env=state["fish"]["enabled"],
+        maintenance=maintenance,
     )
     explore_ctrl = ExploreController(
         db=db,
@@ -99,6 +105,7 @@ async def start_workers(app: web.Application) -> None:
         shared_settings=shared_settings,
         bootstrap=bootstrap,
         worker_enabled_env=state["explore"]["enabled"],
+        maintenance=maintenance,
     )
     craft_ctrl = CraftController(
         db=db,
@@ -107,7 +114,9 @@ async def start_workers(app: web.Application) -> None:
         bootstrap=bootstrap,
         worker_enabled_env=state["craft"]["enabled"],
         explore_ctrl=explore_ctrl,
+        maintenance=maintenance,
     )
+    maintenance.register_controllers(plant_ctrl, fish_ctrl, explore_ctrl, craft_ctrl)
     app["plant_controller"] = plant_ctrl
     app["fish_controller"] = fish_ctrl
     app["explore_controller"] = explore_ctrl
@@ -118,6 +127,7 @@ async def start_workers(app: web.Application) -> None:
     app["http_session"] = session
 
     tasks = [
+        asyncio.create_task(maintenance.run_loop(), name="maintenance-worker"),
         asyncio.create_task(plant_ctrl.run_loop(session), name="plant-worker"),
         asyncio.create_task(fish_ctrl.run_loop(session), name="fish-worker"),
         asyncio.create_task(explore_ctrl.run_loop(session), name="explore-worker"),

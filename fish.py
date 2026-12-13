@@ -5,13 +5,16 @@ from __future__ import annotations
 import asyncio
 from collections import deque
 import random
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import aiohttp
 
 from config import build_headers
 from db import Database
 from events import EventBus, format_url_template, utc_now
+
+if TYPE_CHECKING:
+    from maintenance import MaintenanceManager
 
 
 FISH_LOCATIONS: list[dict[str, Any]] = [
@@ -168,10 +171,12 @@ class FishController:
         shared_settings: dict[str, Any],
         bootstrap: dict[str, dict[str, Any]],
         worker_enabled_env: bool = True,
+        maintenance: MaintenanceManager | None = None,
     ) -> None:
         self.db = db
         self.events = event_bus
         self.settings = shared_settings
+        self.maintenance = maintenance
         self.config: dict[str, Any] = dict(bootstrap["fish_config"])
         self.config["cast_plan"] = normalize_cast_plan(self.config.get("cast_plan"), self.config)
         self.config["casts_per_cycle"] = sum(s["casts"] for s in self.config["cast_plan"])
@@ -507,7 +512,17 @@ class FishController:
                     await self._wake_event.wait()
                     continue
 
+                if self.maintenance is not None and self.maintenance.is_paused:
+                    if self.state.get("phase") != "maintenance":
+                        self.state["phase"] = "maintenance"
+                        await self._persist_state()
+                        self._broadcast_state()
+                    await self.maintenance.wait_if_paused()
+                    continue
+
                 async with self._action_lock:
+                    if self.maintenance is not None and self.maintenance.is_paused:
+                        continue
                     self.state["phase"] = "fishing"
                     await self._run_cast_batch(session)
 

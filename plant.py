@@ -7,7 +7,8 @@ from collections import deque
 from datetime import datetime, timedelta
 import html as html_lib
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
+from urllib.parse import quote
 
 import aiohttp
 
@@ -15,6 +16,18 @@ from config import build_headers, get_env_cookie
 from craft import parse_inventory_html
 from db import Database
 from events import EventBus, format_url_template, utc_now
+from maintenance import (
+    DEFAULT_MAINTENANCE_ENABLED,
+    DEFAULT_MAINTENANCE_END,
+    DEFAULT_MAINTENANCE_START,
+    DEFAULT_MAINTENANCE_TZ,
+    compute_maintenance_status,
+    parse_hhmm,
+    resolve_timezone,
+)
+
+if TYPE_CHECKING:
+    from maintenance import MaintenanceManager
 
 
 DEFAULT_CROP_CATALOG: list[dict[str, Any]] = [
@@ -120,14 +133,29 @@ def _utc_now() -> datetime:
 def build_plant_urls(cfg: dict[str, Any]) -> dict[str, str]:
     """Resolve effective Farm RPG worker URLs from config & optional templates."""
     base_url = str(cfg.get("base_url") or "https://farmrpg.com/worker.php").split("?")[0].strip().rstrip("/")
+    sell_qty = int(cfg.get("sell_qty", 364))
+    raw_sacrifice_qty = cfg.get("sacrifice_qty")
+    sacrifice_qty = int(raw_sacrifice_qty) if raw_sacrifice_qty is not None else sell_qty
+    sacrifice_special = int(cfg.get("sacrifice_special", 0))
+    raw_sacrifice_item = str(cfg.get("sacrifice_item") or "").strip() or str(cfg.get("crop_name") or "").strip()
+    sacrifice_item = quote(raw_sacrifice_item, safe="")
+    crop_name = quote(str(cfg.get("crop_name") or "").strip(), safe="")
+
     params = {
         "base_url": base_url,
         "farm_id": str(cfg.get("farm_id", "")).strip(),
         "buy_item_id": int(cfg.get("buy_item_id", 65)),
         "buy_qty": int(cfg.get("buy_qty", 28)),
         "sell_item_id": int(cfg.get("sell_item_id", 11)),
-        "sell_qty": int(cfg.get("sell_qty", 364)),
+        "sell_qty": sell_qty,
         "wait_seconds": int(cfg.get("wait_seconds", 2305)),
+        "crop_name": crop_name,
+        "sacrifice_item": sacrifice_item,
+        "sacrifice_qty": sacrifice_qty,
+        "sacrifice_special": sacrifice_special,
+        "item": sacrifice_item,
+        "amt": sacrifice_qty,
+        "special": sacrifice_special,
     }
 
     buy_default = "{base_url}?go=buyitem&id={buy_item_id}&qty={buy_qty}"
@@ -137,12 +165,14 @@ def build_plant_urls(cfg: dict[str, Any]) -> dict[str, str]:
         sell_default = "{base_url}?go=sellallusercrops"
     else:
         sell_default = "{base_url}?go=sellitem&id={sell_item_id}&qty={sell_qty}"
+    sacrifice_default = "{base_url}?go=sacrificeitem&item={sacrifice_item}&amt={sacrifice_qty}&special={sacrifice_special}"
 
     return {
         "buy_url": format_url_template(str(cfg.get("buy_url_template", "")), buy_default, params),
         "plant_url": format_url_template(str(cfg.get("plant_url_template", "")), plant_default, params),
         "harvest_url": format_url_template(str(cfg.get("harvest_url_template", "")), harvest_default, params),
         "sell_url": format_url_template(str(cfg.get("sell_url_template", "")), sell_default, params),
+        "sacrifice_url": format_url_template(str(cfg.get("sacrifice_url_template", "")), sacrifice_default, params),
     }
 
 
@@ -156,10 +186,12 @@ class PlantController:
         shared_settings: dict[str, Any],
         bootstrap: dict[str, dict[str, Any]],
         worker_enabled_env: bool = True,
+        maintenance: MaintenanceManager | None = None,
     ) -> None:
         self.db = db
         self.events = event_bus
         self.settings = shared_settings
+        self.maintenance = maintenance
         self.config: dict[str, Any] = dict(bootstrap["plant_config"])
         self.state: dict[str, Any] = dict(bootstrap["plant_state"])
         raw_catalog = bootstrap.get("crop_catalog") or []
@@ -194,11 +226,29 @@ class PlantController:
         """Return settings without exposing raw cookie value."""
         db_cookie = str(self.settings.get("farmrpg_cookie") or "").strip()
         env_cookie = get_env_cookie()
+        maint_status = (
+            self.maintenance.get_status()
+            if self.maintenance is not None
+            else compute_maintenance_status(self.settings)
+        )
         return {
             "has_db_cookie": bool(db_cookie),
             "has_env_cookie": bool(env_cookie),
             "cookie_source": "database" if db_cookie else ("env" if env_cookie else "missing"),
             "user_agent": self.settings.get("user_agent", ""),
+            "maintenance_enabled": bool(
+                self.settings.get("maintenance_enabled", DEFAULT_MAINTENANCE_ENABLED)
+            ),
+            "maintenance_start": str(
+                self.settings.get("maintenance_start") or DEFAULT_MAINTENANCE_START
+            ),
+            "maintenance_end": str(
+                self.settings.get("maintenance_end") or DEFAULT_MAINTENANCE_END
+            ),
+            "maintenance_tz": str(
+                self.settings.get("maintenance_tz") or DEFAULT_MAINTENANCE_TZ
+            ),
+            "maintenance_status": maint_status,
             "updated_at": self.settings.get("updated_at"),
         }
 
@@ -225,6 +275,7 @@ class PlantController:
         return {
             "phase": self.state.get("phase", "idle"),
             "enabled": bool(self.config.get("enabled", True)),
+            "auto_action": self.config.get("auto_action", "sell"),
             "cycle_count": int(self.state.get("cycle_count", 0)),
             "total_cycles": int(self.state.get("total_cycles", 0)),
             "sell_every_cycles": int(self.config.get("sell_every_cycles", 13)),
@@ -247,7 +298,7 @@ class PlantController:
         self.events.broadcast("plant_config", self.get_public_config())
 
     async def update_settings(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Update Farm RPG cookie / user-agent in DB and in-memory cache."""
+        """Update Farm RPG cookie, User-Agent, and maintenance break schedule in DB."""
         cookie = self.settings.get("farmrpg_cookie", "")
         if "farmrpg_cookie" in payload:
             cookie = str(payload["farmrpg_cookie"] or "").strip()
@@ -255,11 +306,52 @@ class PlantController:
         if "user_agent" in payload:
             user_agent = str(payload["user_agent"] or "").strip()
 
-        updated_at = await self.db.save_app_settings(cookie, user_agent)
+        maint_enabled = bool(
+            payload["maintenance_enabled"]
+            if "maintenance_enabled" in payload and payload["maintenance_enabled"] is not None
+            else self.settings.get("maintenance_enabled", DEFAULT_MAINTENANCE_ENABLED)
+        )
+        maint_start = str(
+            payload.get("maintenance_start")
+            if payload.get("maintenance_start") is not None
+            else self.settings.get("maintenance_start", DEFAULT_MAINTENANCE_START)
+        ).strip()
+        maint_end = str(
+            payload.get("maintenance_end")
+            if payload.get("maintenance_end") is not None
+            else self.settings.get("maintenance_end", DEFAULT_MAINTENANCE_END)
+        ).strip()
+        maint_tz = str(
+            payload.get("maintenance_tz")
+            if payload.get("maintenance_tz") is not None
+            else self.settings.get("maintenance_tz", DEFAULT_MAINTENANCE_TZ)
+        ).strip()
+
+        parse_hhmm(maint_start, "maintenance_start")
+        parse_hhmm(maint_end, "maintenance_end")
+        resolve_timezone(maint_tz)
+
+        updated_at = await self.db.save_app_settings(
+            cookie,
+            user_agent,
+            maintenance_enabled=maint_enabled,
+            maintenance_start=maint_start,
+            maintenance_end=maint_end,
+            maintenance_tz=maint_tz,
+        )
         self.settings["farmrpg_cookie"] = cookie
         self.settings["user_agent"] = user_agent
+        self.settings["maintenance_enabled"] = maint_enabled
+        self.settings["maintenance_start"] = maint_start
+        self.settings["maintenance_end"] = maint_end
+        self.settings["maintenance_tz"] = maint_tz
         self.settings["updated_at"] = updated_at
-        self.add_log("info", "settings", "Updated session settings (applies on next request).")
+
+        if self.maintenance is not None:
+            maint_status = self.maintenance.refresh_now(notify_workers=True)
+            self.events.broadcast("maintenance", maint_status)
+
+        self.add_log("info", "settings", "Updated session & maintenance settings.")
         self.events.broadcast("settings", self.get_public_settings())
         self._broadcast_state()
         return self.get_public_settings()
@@ -272,12 +364,15 @@ class PlantController:
             "crop_key",
             "crop_name",
             "farm_id",
+            "auto_action",
             "sell_mode",
+            "sacrifice_item",
             "base_url",
             "buy_url_template",
             "plant_url_template",
             "harvest_url_template",
             "sell_url_template",
+            "sacrifice_url_template",
         ]
         for key in str_fields:
             if key in payload and payload[key] is not None:
@@ -290,6 +385,8 @@ class PlantController:
             "sell_item_id",
             "sell_qty",
             "sell_every_cycles",
+            "sacrifice_qty",
+            "sacrifice_special",
         ]
         for key in int_fields:
             if key in payload and payload[key] is not None:
@@ -298,12 +395,18 @@ class PlantController:
         if "enabled" in payload and payload["enabled"] is not None:
             merged["enabled"] = bool(payload["enabled"])
 
+        if merged.get("auto_action", "sell") not in {"sell", "sacrifice"}:
+            raise ValueError("auto_action must be 'sell' or 'sacrifice'.")
         if merged["wait_seconds"] < 1:
             raise ValueError("wait_seconds must be at least 1 second.")
         if merged["buy_qty"] < 1:
             raise ValueError("buy_qty must be at least 1.")
         if merged["sell_qty"] < 1:
             raise ValueError("sell_qty must be at least 1.")
+        if merged.get("sacrifice_qty") is not None and int(merged["sacrifice_qty"]) < 1:
+            raise ValueError("sacrifice_qty must be at least 1.")
+        if int(merged.get("sacrifice_special", 0)) < 0:
+            raise ValueError("sacrifice_special must be 0 or greater.")
         if merged["sell_every_cycles"] < 0:
             raise ValueError("sell_every_cycles must be 0 or greater.")
         if merged["sell_mode"] not in {"item", "all_crops"}:
@@ -326,7 +429,7 @@ class PlantController:
             "info",
             "config",
             f"Saved config: {merged['crop_name']} (buy={merged['buy_item_id']}x{merged['buy_qty']}, "
-            f"wait={merged['wait_seconds']}s, sell every {merged['sell_every_cycles']} cycles).",
+            f"wait={merged['wait_seconds']}s, {merged.get('auto_action', 'sell')} every {merged['sell_every_cycles']} cycles).",
         )
         self._broadcast_config()
         self._broadcast_state()
@@ -344,6 +447,7 @@ class PlantController:
             "pause",
             "harvest_now",
             "sell_now",
+            "sacrifice_now",
             "buy_now",
             "plant_now",
             "reset_timer",
@@ -416,9 +520,10 @@ class PlantController:
                 self._broadcast_state()
             return self.get_public_state()
 
-        if action == "sell_now":
+        if action in {"sell_now", "sacrifice_now"}:
+            step = "sell" if action == "sell_now" else "sacrifice"
             async with self._action_lock:
-                await self._execute_single_step(session, "sell")
+                await self._execute_single_step(session, step)
                 self.state["cycle_count"] = 0
                 await self._persist_state()
                 self._broadcast_state()
@@ -563,6 +668,8 @@ class PlantController:
                 return action
             if not self.config.get("enabled", True):
                 return "paused"
+            if self.maintenance is not None and self.maintenance.is_paused:
+                return "maintenance"
 
             harvest_at: datetime | None = self.state.get("harvest_at")
             if harvest_at is None:
@@ -590,9 +697,15 @@ class PlantController:
             sell_every = int(self.config.get("sell_every_cycles", 13))
             cycle_count = int(self.state.get("cycle_count", 0))
             if sell_every > 0 and cycle_count >= sell_every:
-                self.state["phase"] = "selling"
+                auto_action = self.config.get("auto_action", "sell")
+                if auto_action == "sacrifice":
+                    self.state["phase"] = "sacrificing"
+                    step = "sacrifice"
+                else:
+                    self.state["phase"] = "selling"
+                    step = "sell"
                 self._broadcast_state()
-                await self._execute_single_step(session, "sell")
+                await self._execute_single_step(session, step)
                 self.state["cycle_count"] = 0
 
     async def run_loop(self, session: aiohttp.ClientSession) -> None:
@@ -624,13 +737,21 @@ class PlantController:
                     await self._wake_event.wait()
                     continue
 
+                if self.maintenance is not None and self.maintenance.is_paused:
+                    if self.state.get("phase") != "maintenance":
+                        self.state["phase"] = "maintenance"
+                        await self._persist_state()
+                        self._broadcast_state()
+                    await self.maintenance.wait_if_paused()
+                    continue
+
                 # If a grow timer is already active (recovered from DB), resume waiting for it.
                 harvest_at: datetime | None = self.state.get("harvest_at")
                 if harvest_at is not None:
                     self.state["phase"] = "growing"
                     self._broadcast_state()
                     outcome = await self._sleep_until_harvest_or_wake()
-                    if outcome in {"paused", "reset"}:
+                    if outcome in {"paused", "reset", "maintenance"}:
                         continue
                     if outcome in {"harvest_due", "harvest_now"}:
                         await self._harvest_and_maybe_sell(session)
@@ -640,6 +761,9 @@ class PlantController:
                             await self._persist_state()
                             self._broadcast_state()
                         continue
+
+                if self.maintenance is not None and self.maintenance.is_paused:
+                    continue
 
                 # Fresh cycle: Buy -> Plant -> Persist 1 row -> Wait -> Harvest (-> Sell)
                 async with self._action_lock:
@@ -671,7 +795,7 @@ class PlantController:
                 )
 
                 outcome = await self._sleep_until_harvest_or_wake()
-                if outcome in {"paused", "reset"}:
+                if outcome in {"paused", "reset", "maintenance"}:
                     continue
                 if outcome in {"harvest_due", "harvest_now"}:
                     await self._harvest_and_maybe_sell(session)
